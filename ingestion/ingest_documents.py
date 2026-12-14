@@ -1,15 +1,14 @@
-import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from langchain_openai import AzureOpenAIEmbeddings
 
+from embeddings.fastembed_embeddings import get_embeddings
 from ingestion.pdf_to_markdown import PDFToMarkdownConverter
 from ingestion.semantic_chunker import chunk_markdown
-from vectorstore.azure_ai_search import AzureAISearchVectorStore
+from vectorstore.pgvector_store import PgVectorStore, Retriever
+from vectorstore.create_index import create_index
 from rag.kpi_extractor_rag import extract_financial_metrics
 from database.save_metrics import save_metrics
-from vectorstore.azure_ai_search import Retriever
 
 load_dotenv()
 
@@ -63,7 +62,7 @@ def ingest_document(
     print(f"Generated {len(chunks)} chunks for {pdf_file.name}")
 
     vector_store.upload_chunks(
-        chunks=chunks, 
+        chunks=chunks,
         embeddings=embeddings,
         company=company,
         year=year,
@@ -72,7 +71,7 @@ def ingest_document(
 
     # Extract financial metrics using the newly ingested data
     metrics = extract_financial_metrics(
-        retriever=Retriever(vector_store.client),
+        retriever=Retriever(vector_store),
         company=company,
         year=int(year) if year.isdigit() else None
     )
@@ -86,31 +85,40 @@ def ingest_directory(input_dir: str) -> None:
     """
     Ingest all PDFs from a directory.
     """
-    embeddings = AzureOpenAIEmbeddings(
-        model=os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT"),
-        azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
-        api_key=os.getenv("AZURE_OPENAI_API_KEY"),
-        api_version=os.getenv("AZURE_OPENAI_API_VERSION")
-    )
-
-    vector_store = AzureAISearchVectorStore(
-        endpoint=os.getenv("AZURE_SEARCH_ENDPOINT"),
-        api_key=os.getenv("AZURE_SEARCH_API_KEY"),
-        index_name=os.getenv("AZURE_SEARCH_INDEX_NAME")
-    )
+    embeddings = get_embeddings()
+    vector_store = PgVectorStore(embeddings=embeddings)
 
     pdf_files = list(Path(input_dir).glob("*.pdf"))
 
     print(f"Found {len(pdf_files)} PDF(s)")
 
+    failed: list[str] = []
+
     for pdf_file in pdf_files:
-        ingest_document(
-            pdf_path=str(pdf_file),
-            embeddings=embeddings,
-            vector_store=vector_store
-        )
+        try:
+            ingest_document(
+                pdf_path=str(pdf_file),
+                embeddings=embeddings,
+                vector_store=vector_store
+            )
+        except Exception as exc:
+            # One bad file (or a temporary API rate limit) shouldn't stop the rest.
+            print(f"Failed to ingest {pdf_file.name}: {exc}")
+            failed.append(pdf_file.name)
+
+    if failed:
+        print(f"\n{len(failed)} file(s) failed: {', '.join(failed)}")
 
 
 if __name__ == "__main__":
+    # Standalone run: make sure the database, tables and vector table exist first
+    # (the web app does the same at startup).
+    from database.postgres_sql import create_database
+    from database.create_table import create_tables
+
+    create_database()
+    create_tables()
+    create_index()
+
     ingest_directory("data/raw_pdfs")
     # ingest_document("data/raw_pdfs/2024_Apple.pdf")

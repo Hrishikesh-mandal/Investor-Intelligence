@@ -1,81 +1,68 @@
-from dotenv import load_dotenv
-import os
+"""
+Create the pgvector extension, chunk table and indexes (replaces the Azure AI
+Search index creation). Safe to run repeatedly.
 
-from azure.core.credentials import AzureKeyCredential
-from azure.search.documents.indexes import SearchIndexClient
-from azure.search.documents.indexes.models import (
-    HnswAlgorithmConfiguration,
-    SearchField,
-    SearchFieldDataType,
-    SearchIndex,
-    SimpleField,
-    VectorSearch,
-    VectorSearchProfile
-)
+    python -m vectorstore.create_index
+"""
 
-load_dotenv()
+from sqlalchemy import text
+
+from database.postgres_sql import get_engine
+from vectorstore.pgvector_store import get_embedding_dim, get_table_name
 
 
-def create_index(
-    endpoint: str,
-    api_key: str,
-    index_name: str,
-    embedding_dimensions: int = 1536
-) -> None:
+def create_index() -> None:
     """
-    Create Azure AI Search index.
+    Create the chunk table and its indexes if they do not exist.
 
-    Args:
-        endpoint: Azure AI Search endpoint.
-        api_key: Azure AI Search API key.
-        index_name: Index name.
-        embedding_dimensions: Embedding dimensions.
+    Raises:
+        RuntimeError: if the table already exists with a different vector size
+        (the embedding model was changed without re-creating the table).
     """
-    client = SearchIndexClient(
-        endpoint=endpoint,
-        credential=AzureKeyCredential(api_key)
-    )
+    dim = get_embedding_dim()
+    table = get_table_name()
+    engine = get_engine()
 
-    fields = [
-        SimpleField(name="id", type=SearchFieldDataType.String, key=True),
-        SimpleField(name="company", type=SearchFieldDataType.String, filterable=True),
-        SimpleField(name="year", type=SearchFieldDataType.String, filterable=True),
-        SimpleField(name="source_file", type=SearchFieldDataType.String, filterable=True),
-        SearchField(name="content", type=SearchFieldDataType.String, searchable=True),
-        SearchField(
-            name="content_vector",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
-            vector_search_dimensions=embedding_dimensions,
-            vector_search_profile_name="vector-profile"
-        )
-    ]
-
-    vector_search = VectorSearch(
-        algorithms=[
-            HnswAlgorithmConfiguration(name="hnsw-config")
-        ],
-        profiles=[
-            VectorSearchProfile(
-                name="vector-profile",
-                algorithm_configuration_name="hnsw-config"
+    with engine.begin() as conn:
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        conn.execute(text(f"""
+            CREATE TABLE IF NOT EXISTS {table} (
+                id UUID PRIMARY KEY,
+                company TEXT NOT NULL,
+                year TEXT NOT NULL,
+                source_file TEXT,
+                content TEXT NOT NULL,
+                embedding vector({dim}) NOT NULL
             )
-        ]
-    )
+        """))
+        conn.execute(text(
+            f"CREATE INDEX IF NOT EXISTS {table}_company_year_idx "
+            f"ON {table} (company, year)"
+        ))
+        conn.execute(text(
+            f"CREATE INDEX IF NOT EXISTS {table}_fts_idx "
+            f"ON {table} USING gin (to_tsvector('english', content))"
+        ))
+        # No ANN (HNSW/IVF) index on purpose: searches are filtered by
+        # company/year and exact search is fast at this scale, with perfect recall.
 
-    index = SearchIndex(
-        name=index_name,
-        fields=fields,
-        vector_search=vector_search
-    )
+        existing_dim = conn.execute(
+            text(
+                "SELECT atttypmod FROM pg_attribute "
+                "WHERE attrelid = CAST(:t AS regclass) AND attname = 'embedding'"
+            ),
+            {"t": table}
+        ).scalar()
 
-    client.create_or_update_index(index)
+    if existing_dim is not None and existing_dim != dim:
+        raise RuntimeError(
+            f"Table '{table}' stores {existing_dim}-dimension vectors but "
+            f"EMBEDDING_DIM={dim}. Use the same embedding model as before, or "
+            f"drop the table (DROP TABLE {table};) and re-ingest your PDFs."
+        )
 
-    print(f"Index '{index_name}' created successfully.")
+    print(f"Vector table '{table}' is ready ({dim} dimensions).")
 
 
 if __name__ == "__main__":
-    create_index(
-        endpoint=os.getenv("AZURE_SEARCH_ENDPOINT"),
-        api_key=os.getenv("AZURE_SEARCH_API_KEY"),
-        index_name=os.getenv("AZURE_SEARCH_INDEX_NAME")
-    )
+    create_index()

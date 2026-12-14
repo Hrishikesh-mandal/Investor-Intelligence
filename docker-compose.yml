@@ -1,0 +1,24 @@
+# Local PostgreSQL with the pgvector extension.
+# Usage:  docker compose up -d
+# Reads POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DATABASE from your .env file.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: investor-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DATABASE:-investor_intelligence}
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DATABASE:-investor_intelligence}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
