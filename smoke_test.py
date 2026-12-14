@@ -44,9 +44,10 @@ def main() -> None:
 
     # ------------------------------------------------------------------ 2
     step("2/5  pgvector extension and chunk table")
-    from vectorstore.pgvector_store import PgVectorStore, Retriever, create_vector_table
+    from vectorstore.pgvector_store import PgVectorStore, Retriever
+    from vectorstore.create_index import create_index
 
-    create_vector_table()
+    create_index()
     print("OK")
 
     # ------------------------------------------------------------------ 3
@@ -64,11 +65,14 @@ def main() -> None:
 
     # ------------------------------------------------------------------ 4
     step("4/5  PDF -> markdown -> semantic chunks -> pgvector")
-    # pdf_arg = sys.argv[1] if len(sys.argv) > 1 else None
-    pdf_file = Path("data/raw_pdfs/2024_Apple.pdf")
-
-    if not pdf_file.exists():
-        sys.exit(f"PDF not found: {pdf_file}")
+    pdf_arg = sys.argv[1] if len(sys.argv) > 1 else None
+    if pdf_arg:
+        pdf_file = Path(pdf_arg)
+    else:
+        pdfs = sorted(Path("data/raw_pdfs").glob("*.pdf"))
+        if not pdfs:
+            sys.exit("Put a PDF named like 2024_Apple.pdf in data/raw_pdfs/ and run again.")
+        pdf_file = pdfs[0]
 
     from ingestion.pdf_to_markdown import PDFToMarkdownConverter
     from ingestion.semantic_chunker import chunk_markdown

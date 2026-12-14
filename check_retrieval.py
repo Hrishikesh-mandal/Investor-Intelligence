@@ -14,6 +14,7 @@ load_dotenv()
 from sqlalchemy import text
 
 from database.postgres_sql import get_engine
+from rag.kpi_extractor_rag import retrieve_context
 from vectorstore.pgvector_store import PgVectorStore, Retriever
 
 # What the KPI extractor needs to find (case-insensitive text to look for in the chunks)
@@ -27,19 +28,6 @@ NEEDLES = {
     "Risk factors": ["risk factors"],
     "Growth drivers": ["growth", "increase in", "increased"],
 }
-
-# Same query the extractor sends (rag/kpi_extractor_rag.py -> retrieve_context)
-EXTRACTOR_QUERY = """
-    Annual report financial statements,
-    income statement,
-    balance sheet,
-    cash flow statement,
-    risks,
-    growth drivers,
-    financial performance
-    for {company} fiscal year {year}
-"""
-
 
 def main() -> None:
     if len(sys.argv) < 3:
@@ -64,14 +52,14 @@ def main() -> None:
     print(f"Chunk size in characters: min {lengths[0]:,} | median "
           f"{lengths[len(lengths) // 2]:,} | max {lengths[-1]:,}")
 
-    # ---- 2. What does the extractor's own query retrieve?
+    # ---- 2. What does the extractor itself retrieve? (same function it uses)
     retriever = Retriever(store)
-    docs = retriever.invoke(
-        query=EXTRACTOR_QUERY.format(company=company, year=year),
-        company=company, year=int(year) if year.isdigit() else None, top_k=20
+    context = retrieve_context(
+        retriever=retriever,
+        company=company,
+        year=int(year) if year.isdigit() else None
     )
-    context = "\n\n".join(doc.page_content for doc in docs)
-    print(f"\nExtractor query -> {len(docs)} chunks, {len(context):,} characters "
+    print(f"\nExtractor context: {len(context):,} characters "
           f"(about {len(context) // 4:,} tokens sent to the LLM)")
 
     lowered = context.lower()
