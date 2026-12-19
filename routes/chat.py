@@ -51,6 +51,7 @@
 #         raise HTTPException(status_code=500, detail=str(e))
 
 
+import logging
 import os
 from functools import lru_cache
 
@@ -61,6 +62,7 @@ from vectorstore.pgvector_store import PgVectorStore, Retriever
 from llm.gemini_client import get_chat_completion
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 
 # Number of report chunks sent to the model per question (.env: CHAT_TOP_K).
 # Smaller = faster and friendlier to free-tier token limits.
@@ -110,5 +112,6 @@ def chat(request: ChatRequest):
         answer = get_chat_completion(prompt)
         return {"answer": answer}
     except Exception as e:
+        logger.exception("Chat request failed")
         status = 429 if "rate limit" in str(e).lower() else 500
         raise HTTPException(status_code=status, detail=str(e))

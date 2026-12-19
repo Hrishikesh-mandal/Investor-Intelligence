@@ -54,6 +54,7 @@
 
 
 import hmac
+import logging
 import os
 from pathlib import Path
 
@@ -64,6 +65,7 @@ from vectorstore.pgvector_store import PgVectorStore
 from ingestion.ingest_documents import ingest_document
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 
 # Settings (.env)
 #   UPLOAD_ENABLED   "false" disables uploads (use this on a public demo)
@@ -133,6 +135,8 @@ def upload_document(
             vector_store=vector_store
         )
     except Exception as e:
+        # Show the full error in the terminal; the browser only gets the short message
+        logger.exception("Ingestion failed for %s", file_name)
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {e}")
 
     return {

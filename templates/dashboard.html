@@ -438,22 +438,31 @@
 <div class="toast-container" id="toastContainer"></div>
 
 <!-- JSON data bridge from Python to JavaScript -->
+<div id="companyDataBridge" hidden>
+    {% for row in metrics %}
+        <span data-record='{{ {
+            "company": row.company,
+            "year": row.year,
+            "revenue": row.revenue,
+            "net_income": row.net_income,
+            "operating_income": row.operating_income,
+            "cash_flow": row.cash_flow,
+            "total_assets": row.total_assets,
+            "total_liabilities": row.total_liabilities,
+            "growth_drivers": (row.growth_drivers or "").split("\n"),
+            "risk_factors": (row.risk_factors or "").split("\n")
+        } | tojson }}'></span>
+    {% endfor %}
+</div>
 <script>
-    const companyData = {
-        {% for row in metrics %}
-            "{{ row.company }}": {
-                "year": "{{ row.year }}",
-                "revenue": "{{ row.revenue }}",
-                "net_income": "{{ row.net_income }}",
-                "operating_income": "{{ row.operating_income }}",
-                "cash_flow": "{{ row.cash_flow }}",
-                "total_assets": "{{ row.total_assets }}",
-                "total_liabilities": "{{ row.total_liabilities }}",
-                "growth_drivers": {{ (row.growth_drivers or '').split('\n') | tojson }},
-                "risk_factors": {{ (row.risk_factors or '').split('\n') | tojson }}
-            },
-        {% endfor %}
-    };
+    const companyData = Array.from(document.querySelectorAll("#companyDataBridge [data-record]"))
+        .reduce((data, element) => {
+            const record = JSON.parse(element.dataset.record);
+            const company = record.company;
+            delete record.company;
+            data[company] = record;
+            return data;
+        }, {});
 </script>
 
 <script>
@@ -587,6 +596,12 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         };
 
+        xhr.upload.onload = () => {
+            progressStatus.textContent = 'Processing report (this can take a few minutes)...';
+            progressBarFill.style.width = '60%';
+            progressPercent.textContent = '60%';
+        };
+
         xhr.onload = () => {
             if (xhr.status >= 200 && xhr.status < 300) {
                 progressBarFill.style.width = '75%';
@@ -619,7 +634,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 progressContainer.style.display = 'none';
                 try {
                     const res = JSON.parse(xhr.responseText);
-                    showToast('Ingestion Failed', res.message || 'Error processing report.', 'error');
+                    showToast('Ingestion Failed', (typeof res.detail === 'string' ? res.detail : null) || res.message || 'Error processing report.', 'error');
                 } catch(e) {
                     showToast('Ingestion Failed', 'Internal server error occurred.', 'error');
                 }

@@ -1,16 +1,38 @@
+# frontend:
+#   api_url: http://localhost:8000
+
+# backend:
+#   azure_search:
+#     endpoint: your-search-endpoint
+#     api_key: your-search-key
+#     index_name: investor-intelligence
+#   azure_openai:
+#     endpoint: your-openai-endpoint
+#     api_key: your-openai-key
+#   azure_sql:
+#     server: your-sql-server
+#     database: investor_intelligence
+#     username: your-username
+#     password: your-password
+
+
+
+# Reference only: the application reads its settings from the .env file
+# (see .env.example), not from this file.
 frontend:
   api_url: http://localhost:8000
 
 backend:
-  azure_search:
-    endpoint: your-search-endpoint
-    api_key: your-search-key
-    index_name: investor-intelligence
-  azure_openai:
-    endpoint: your-openai-endpoint
-    api_key: your-openai-key
-  azure_sql:
-    server: your-sql-server
+  database:
+    host: 127.0.0.1
+    port: 5433
     database: investor_intelligence
-    username: your-username
+    username: postgres
     password: your-password
+    # Hosted database (for example Neon): set DATABASE_URL in .env instead
+  embeddings:
+    model: BAAI/bge-small-en-v1.5   # runs locally with fastembed, no API key
+    dimension: 384
+  gemini:
+    api_key: your-gemini-key        # GEMINI_API_KEY in .env
+    model: gemini-3.8-flash         # GEMINI_MODEL in .env

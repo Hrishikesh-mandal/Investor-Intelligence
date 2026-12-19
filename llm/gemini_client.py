@@ -7,9 +7,11 @@ no extra package is needed.
 Env vars (.env):
     GEMINI_API_KEY             required (get one in Google AI Studio)
     GEMINI_MODEL               required, e.g. a current "flash" model.
-                               Run `python check_gemini.py` to list the names your key can use.
+                               Run `python check_gemini.py` to list the model names your key can use.
+    GEMINI_FALLBACK_MODELS     optional, comma-separated models to try when GEMINI_MODEL is
+                               overloaded (HTTP 503/5xx), rate limited (429) or times out
     GEMINI_BASE_URL            optional, default: Gemini's OpenAI-compatible endpoint
-    GEMINI_MAX_RETRIES         optional, default 5 (automatic retry with backoff on 429/5xx)
+    GEMINI_MAX_RETRIES         optional, default 5 (automatic retry with backoff, per model)
     GEMINI_TIMEOUT_SECONDS     optional, default 120
     GEMINI_REASONING_EFFORT    optional: "low", "medium" or "high" (not all models accept every value)
 """
@@ -17,6 +19,7 @@ Env vars (.env):
 import json
 import os
 import re
+import time
 from functools import lru_cache
 
 import openai
@@ -29,16 +32,35 @@ load_dotenv()
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 SYSTEM_PROMPT = "You are an expert financial analyst."
 
+# Errors that mean "this model is busy or slow right now", so another model may work
+_CAPACITY_ERRORS = (openai.RateLimitError, openai.InternalServerError, openai.APITimeoutError)
+
+
+def _clean_model_name(name: str) -> str:
+    return name.strip().removeprefix("models/")
+
 
 def get_chat_model() -> str:
     """Model name from GEMINI_MODEL (a leading 'models/' is removed)."""
-    model = os.getenv("GEMINI_MODEL", "").strip()
+    model = _clean_model_name(os.getenv("GEMINI_MODEL", ""))
     if not model:
         raise RuntimeError(
             "GEMINI_MODEL is not set. Add it to your .env file "
             "(run `python check_gemini.py` to see the model names your key can use)."
         )
-    return model.removeprefix("models/")
+    return model
+
+
+def get_model_chain(model: str | None = None) -> list[str]:
+    """The model to use first, followed by the configured fallback models (no duplicates)."""
+    chain = [_clean_model_name(model) if model else get_chat_model()]
+
+    for name in os.getenv("GEMINI_FALLBACK_MODELS", "").split(","):
+        name = _clean_model_name(name)
+        if name and name not in chain:
+            chain.append(name)
+
+    return chain
 
 
 @lru_cache(maxsize=1)
@@ -69,9 +91,19 @@ def _extra_kwargs() -> dict:
 
 def _friendly(exc: Exception) -> Exception:
     """Turn common API errors into short, actionable messages."""
+    if isinstance(exc, openai.APITimeoutError):
+        return RuntimeError(
+            "Gemini took too long to answer (timeout). Try again, or raise "
+            "GEMINI_TIMEOUT_SECONDS in .env."
+        )
     if isinstance(exc, openai.RateLimitError):
         return RuntimeError(
             "Gemini rate limit reached (free tier). Wait a minute and try again."
+        )
+    if isinstance(exc, openai.InternalServerError):
+        return RuntimeError(
+            "Gemini is overloaded right now (server error). Try again in a few minutes, "
+            "or set GEMINI_FALLBACK_MODELS in .env to use another model automatically."
         )
     if isinstance(exc, openai.AuthenticationError):
         return RuntimeError("Gemini rejected the API key. Check GEMINI_API_KEY in .env.")
@@ -83,6 +115,26 @@ def _friendly(exc: Exception) -> Exception:
             "Run `python check_gemini.py` to list valid model names."
         )
     return exc
+
+
+def _with_model_fallback(call, model: str | None = None):
+    """
+    Run call(model_name), moving to the next configured model when one is
+    overloaded, rate limited or timing out. Other errors are raised right away.
+    """
+    models = get_model_chain(model)
+
+    for index, name in enumerate(models):
+        try:
+            return call(name)
+        except _CAPACITY_ERRORS as exc:
+            if index < len(models) - 1:
+                print(f"[debug] Model {name!r} unavailable ({type(exc).__name__}); "
+                      f"trying {models[index + 1]!r}")
+                continue
+            raise _friendly(exc) from exc
+        except (openai.APIStatusError, openai.APIConnectionError) as exc:
+            raise _friendly(exc) from exc
 
 
 def get_chat_completion(
@@ -103,19 +155,18 @@ def get_chat_completion(
     """
     client = get_openai_client()
 
-    try:
+    def call(model_name: str) -> str:
         response = client.chat.completions.create(
-            model=model or get_chat_model(),
+            model=model_name,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
             ],
             **_extra_kwargs(),
         )
-    except (openai.APIStatusError, openai.APIConnectionError) as exc:
-        raise _friendly(exc) from exc
+        return response.choices[0].message.content or ""
 
-    return response.choices[0].message.content or ""
+    return _with_model_fallback(call, model)
 
 
 def _parse_json_text(text: str, response_model: type[BaseModel]) -> BaseModel:
@@ -185,6 +236,8 @@ def get_structured_completion(
 
     Tries Gemini's structured output first; if the schema is rejected or the
     answer does not validate, retries in JSON mode with the schema in the prompt.
+    If the model is overloaded, rate limited or times out, the models in
+    GEMINI_FALLBACK_MODELS are tried in order.
 
     Args:
         prompt: Input prompt.
@@ -194,7 +247,6 @@ def get_structured_completion(
     Returns:
         Parsed response model.
     """
-    model = model or get_chat_model()
     client = get_openai_client()
 
     messages = [
@@ -202,27 +254,32 @@ def get_structured_completion(
         {"role": "user", "content": prompt},
     ]
 
-    try:
-        response = client.beta.chat.completions.parse(
-            model=model,
-            messages=messages,
-            response_format=response_model,
-            **_extra_kwargs(),
-        )
+    def call(model_name: str) -> BaseModel:
+        started = time.perf_counter()
 
-        parsed = response.choices[0].message.parsed
-        if parsed is not None:
-            print("[debug] Structured parsed output:", parsed)
-            return parsed
+        try:
+            response = client.beta.chat.completions.parse(
+                model=model_name,
+                messages=messages,
+                response_format=response_model,
+                **_extra_kwargs(),
+            )
 
-        print("[debug] Structured response had no parsed output; using JSON fallback")
+            parsed = response.choices[0].message.parsed
+            if parsed is not None:
+                print("[debug] Structured parsed output:", parsed)
+                print(f"[debug] Gemini ({model_name}) structured call took "
+                      f"{time.perf_counter() - started:.1f}s")
+                return parsed
 
-    except (openai.BadRequestError, ValidationError) as exc:
-        print(f"[debug] Structured output not usable ({type(exc).__name__}); using JSON fallback")
-    except (openai.APIStatusError, openai.APIConnectionError) as exc:
-        raise _friendly(exc) from exc
+            print("[debug] Structured response had no parsed output; using JSON fallback")
 
-    try:
-        return _json_fallback(client, model, prompt, response_model)
-    except (openai.APIStatusError, openai.APIConnectionError) as exc:
-        raise _friendly(exc) from exc
+        except (openai.BadRequestError, ValidationError) as exc:
+            print(f"[debug] Structured output not usable ({type(exc).__name__}); using JSON fallback")
+
+        result = _json_fallback(client, model_name, prompt, response_model)
+        print(f"[debug] Gemini ({model_name}) call (including fallback) took "
+              f"{time.perf_counter() - started:.1f}s")
+        return result
+
+    return _with_model_fallback(call, model)

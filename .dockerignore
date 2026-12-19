@@ -5,6 +5,7 @@
 # Git
 .git
 .gitignore
+.github/
 
 # Python Cache
 __pycache__/
@@ -20,3 +21,9 @@ venv/
 
 # Documentation
 *.md
+
+# Not needed in the image
+data/
+notes/
+k8s/
+package.json
